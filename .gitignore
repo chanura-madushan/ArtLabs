@@ -1,0 +1,15 @@
+# Rust build output (any app folder)
+target/
+
+# cross-compile helper objects
+*.o
+
+# editor / OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# release bundles
+dist/
+*.zip
