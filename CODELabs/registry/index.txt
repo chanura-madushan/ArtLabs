@@ -1,0 +1,11 @@
+# id|Name|Description|file   (one theme per line)
+dracula|Dracula|Purple-accent dark theme|dracula.theme
+nord|Nord|Arctic, muted blue-grey|nord.theme
+one-dark|One Dark|Atom's classic dark theme|one-dark.theme
+gruvbox-dark|Gruvbox Dark|Warm retro dark theme|gruvbox-dark.theme
+solarized-light|Solarized Light|Low-contrast light theme|solarized-light.theme
+github-light|GitHub Light|Clean light theme like github.com|github-light.theme
+tokyo-night|Tokyo Night|Deep blue-purple dark theme|tokyo-night.theme
+catppuccin-mocha|Catppuccin Mocha|Soft pastel dark theme|catppuccin-mocha.theme
+ayu-dark|Ayu Dark|Dark with warm orange accents|ayu-dark.theme
+night-owl|Night Owl|Dark theme tuned for night coding|night-owl.theme
