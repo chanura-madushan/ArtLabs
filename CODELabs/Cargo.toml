@@ -1,8 +1,9 @@
 [package]
 name = "codelabs"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
-description = "Lightweight Python & Java code editor"
+rust-version = "1.85"
+description = "Lightweight multi-language code editor: run, error highlighting and themes for 18 languages"
 
 [dependencies]
 eframe = { version = "0.27", default-features = false, features = ["glow", "default_fonts", "persistence", "x11", "wayland"] }

@@ -3,6 +3,7 @@
 mod config;
 mod diag;
 mod highlight;
+mod lang;
 mod plugins;
 mod theme;
 
@@ -12,10 +13,11 @@ use eframe::egui::{
     text::{CCursor, CCursorRange, LayoutJob},
     Align, Color32, FontId, Key, KeyboardShortcut, Modifiers, RichText, TextFormat,
 };
-use highlight::{highlight, Lang};
+use highlight::highlight;
+use lang::{Lang, Run, ALL};
 use plugins::{Entry, PMsg};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     hash::{Hash, Hasher},
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -190,6 +192,13 @@ struct Node {
     children: Vec<Node>,
 }
 
+struct Step {
+    prog: String,
+    args: Vec<String>,
+    cwd: PathBuf,
+    hint: String,
+}
+
 enum Act {
     New(Lang),
     OpenFile,
@@ -227,6 +236,8 @@ struct App {
     stdin: Option<ChildStdin>,
     running: bool,
     run_ctx: Option<(u64, Lang, PathBuf)>,
+    chain: VecDeque<Step>,
+    cmds: HashMap<String, (String, String)>,
 
     find_open: bool,
     find_focus: bool,
@@ -299,19 +310,11 @@ fn line_col(text: &str, char_idx: usize) -> (usize, usize) {
 }
 
 fn lang_str(l: Lang) -> &'static str {
-    match l {
-        Lang::Python => "py",
-        Lang::Java => "java",
-        Lang::Plain => "txt",
-    }
+    l.spec().id
 }
 
 fn lang_from_str(s: &str) -> Lang {
-    match s {
-        "py" => Lang::Python,
-        "java" => Lang::Java,
-        _ => Lang::Plain,
-    }
+    Lang::from_id(s)
 }
 
 fn hl_key(s: &str, lang: Lang, size: f32, ppp: f32, theme_id: &str, diags: &[Diag]) -> u64 {
@@ -380,10 +383,8 @@ fn edit_key(
                 .chars()
                 .take_while(|c| *c == ' ' || *c == '\t')
                 .collect();
-            let t = line.trim_end();
             let mut s = format!("\n{}", indent);
-            if (lang == Lang::Python && t.ends_with(':')) || (lang == Lang::Java && t.ends_with('{'))
-            {
+            if lang::wants_indent(lang, line) {
                 s.push_str("    ");
             }
             s
@@ -472,6 +473,8 @@ impl App {
             stdin: None,
             running: false,
             run_ctx: None,
+            chain: VecDeque::new(),
+            cmds: HashMap::new(),
             find_open: false,
             find_focus: false,
             find_query: String::new(),
@@ -506,6 +509,13 @@ impl App {
             last_autosave: Instant::now(),
             last_session: String::new(),
         };
+        for l in ALL {
+            let id = l.spec().id;
+            let (c, r) = (get(&format!("cmdc.{id}")), get(&format!("cmdr.{id}")));
+            if !c.is_empty() || !r.is_empty() {
+                app.cmds.insert(id.to_string(), (c, r));
+            }
+        }
         app.load_themes();
         let tid = get("theme");
         if let Some(t) = app.themes.iter().find(|t| t.id == tid) {
@@ -578,16 +588,10 @@ impl App {
     // -------- documents
 
     fn new_doc(&mut self, lang: Lang) {
-        let (name, text) = match lang {
-            Lang::Java => (
-                "Main.java",
-                "public class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello, Java!\");\n    }\n}\n",
-            ),
-            _ => ("untitled.py", "print(\"Hello, Python!\")\n"),
-        };
+        let sp = lang.spec();
         let uid = self.next_uid;
         self.next_uid += 1;
-        self.docs.push(Doc::new(uid, None, name.to_string(), text.to_string(), lang));
+        self.docs.push(Doc::new(uid, None, sp.file.to_string(), sp.template.to_string(), lang));
         self.active = self.docs.len() - 1;
         self.plugins_active = false;
     }
@@ -698,7 +702,10 @@ impl App {
             PromptKind::SaveAs => {
                 if let Some(d) = self.docs.get_mut(self.active) {
                     d.name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    d.lang = Lang::from_path(&p);
+                    let l = Lang::from_path(&p);
+                    if l != Lang::Plain {
+                        d.lang = l;
+                    }
                     d.path = Some(p);
                     d.rev += 1;
                 }
@@ -846,7 +853,7 @@ impl App {
         d.checking = true;
         let (uid, rev, text, lang) = (d.uid, d.rev, d.text.clone(), d.lang);
         let real_dir = d.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_default();
-        let fname = if d.path.is_some() {
+        let fname = if d.path.is_some() || lang != Lang::Java {
             d.name.clone()
         } else {
             java_class_name(&text).map(|n| format!("{n}.java")).unwrap_or_else(|| d.name.clone())
@@ -854,20 +861,16 @@ impl App {
         let tx = self.dtx.clone();
         let ctx = self.ctx.clone();
         thread::spawn(move || {
-            let (diags, note) = match lang {
-                Lang::Python => match diag::check_python(&python, &text) {
-                    Ok(v) => (v, None),
-                    Err(e) => (vec![], Some(format!("Error checking off: {e}"))),
-                },
-                Lang::Java => match diag::check_java(&javac, &fname, &real_dir, &text, uid) {
-                    Ok(v) => (v, None),
-                    Err(_) => (
-                        diag::bracket_check(&text, Lang::Java),
-                        Some("javac not found - only basic bracket/string checks (install a JDK for full error checking)".to_string()),
-                    ),
-                },
-                Lang::Plain => (vec![], None),
+            let ci = diag::CheckIn {
+                lang,
+                text: &text,
+                python: &python,
+                javac: &javac,
+                fname: &fname,
+                real_dir: &real_dir,
+                uid,
             };
+            let (diags, note) = diag::check(&ci);
             let _ = tx.send(DiagMsg { uid, rev, diags, note });
             ctx.request_repaint();
         });
@@ -906,10 +909,102 @@ impl App {
         if self.java_path.trim().is_empty() { "java".into() } else { self.java_path.trim().to_string() }
     }
 
+    fn cmd_for(&self, lang: Lang) -> (String, String) {
+        let sp = lang.spec();
+        let (dc, dr) = match sp.run {
+            Run::Cmd { compile, run } => (compile.to_string(), run.to_string()),
+            _ => (String::new(), String::new()),
+        };
+        match self.cmds.get(sp.id) {
+            Some((c, r)) => (
+                if c.trim().is_empty() { dc } else { c.clone() },
+                if r.trim().is_empty() { dr } else { r.clone() },
+            ),
+            None => (dc, dr),
+        }
+    }
+
+    fn build_steps(&self, lang: Lang, path: &Path, uid: u64) -> Vec<Step> {
+        let sp = lang.spec();
+        let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let file = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let stem = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let hint = sp.install.to_string();
+        match sp.run {
+            Run::Browser => vec![],
+            Run::Sql => vec![Step {
+                prog: self.resolve_python(),
+                args: ["-u", "-X", "utf8", "-c", diag::SQL_PY, "run", &file].iter().map(|s| s.to_string()).collect(),
+                cwd: dir,
+                hint,
+            }],
+            Run::Cmd { .. } => {
+                if lang == Lang::Rust {
+                    // only files that are part of a Cargo project (src/, examples/, benches/) use `cargo run`
+                    if let Some(root) = path.ancestors().skip(1).take(6).find(|d| {
+                        d.join("Cargo.toml").exists()
+                            && ["src", "examples", "benches"].iter().any(|sub| path.starts_with(d.join(sub)))
+                    }) {
+                        return vec![Step { prog: "cargo".into(), args: vec!["run".into()], cwd: root.to_path_buf(), hint }];
+                    }
+                }
+                let build_dir = std::env::temp_dir().join("codelabs_build");
+                let _ = std::fs::create_dir_all(&build_dir);
+                let safe: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' }).collect();
+                let out = build_dir.join(format!("{uid}_{safe}")).to_string_lossy().to_string();
+                let exe = if cfg!(windows) { format!("{out}.exe") } else { out.clone() };
+                let python = self.resolve_python();
+                let java = self.resolve_java();
+                let subst = |a: &str| -> String {
+                    a.replace("{file}", &file)
+                        .replace("{path}", &path.to_string_lossy())
+                        .replace("{name}", &stem)
+                        .replace("{dir}", &dir.to_string_lossy())
+                        .replace("{out}", &out)
+                        .replace("{exe}", &exe)
+                        .replace("{python}", &python)
+                        .replace("{java}", &java)
+                };
+                let (c, r) = self.cmd_for(lang);
+                let mut steps = vec![];
+                for t in [c, r] {
+                    if t.trim().is_empty() {
+                        continue;
+                    }
+                    let args: Vec<String> = config::split_args(&t).iter().map(|a| subst(a)).collect();
+                    if args.is_empty() {
+                        continue;
+                    }
+                    steps.push(Step { prog: args[0].clone(), args: args[1..].to_vec(), cwd: dir.clone(), hint: hint.clone() });
+                }
+                steps
+            }
+        }
+    }
+
+    fn open_in_browser(&mut self, path: &Path) {
+        #[cfg(windows)]
+        let res = {
+            use std::os::windows::process::CommandExt;
+            let mut c = Command::new("cmd");
+            c.arg("/C").raw_arg(format!("start \"\" \"{}\"", path.display()));
+            config::no_window(&mut c);
+            c.spawn()
+        };
+        #[cfg(target_os = "macos")]
+        let res = Command::new("open").arg(path).spawn();
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let res = Command::new("xdg-open").arg(path).spawn();
+        match res {
+            Ok(_) => self.out.push((2, format!("Opened {} in your default browser.\n", path.display()))),
+            Err(e) => self.out.push((1, format!("Could not open the browser: {e}\n"))),
+        }
+    }
+
     fn run(&mut self) {
         let Some(doc) = self.docs.get(self.active) else { return };
         if doc.lang == Lang::Plain {
-            self.say("Run supports .py and .java files");
+            self.say("Choose a language (bottom-right) or save with a known extension such as .py .js .c .rs");
             return;
         }
         if doc.path.is_none() {
@@ -922,32 +1017,47 @@ impl App {
             self.save_doc(a);
         }
         self.docs[a].rt_diags.clear();
+        self.bottom_tab = 0;
         let doc = &self.docs[a];
         let path = doc.path.clone().unwrap();
         let lang = doc.lang;
         let uid = doc.uid;
-        let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-        let file = path.file_name().unwrap().to_string_lossy().to_string();
-        let (prog, args) = match lang {
-            Lang::Python => (self.resolve_python(), vec!["-u".to_string(), file]),
-            _ => (self.resolve_java(), vec![file]),
-        };
         self.out.clear();
-        self.start(prog, args, dir);
+        if lang == Lang::Html {
+            self.stop();
+            self.open_in_browser(&path);
+            return;
+        }
+        let steps = self.build_steps(lang, &path, uid);
+        if steps.is_empty() {
+            self.out.push((1, format!("No run command is set for {}. Add one in Settings.\n", lang.name())));
+            return;
+        }
+        self.start_steps(steps);
         if self.running {
             self.run_ctx = Some((uid, lang, path));
         }
     }
 
     fn start(&mut self, prog: String, args: Vec<String>, cwd: PathBuf) {
+        self.start_steps(vec![Step { prog, args, cwd, hint: String::new() }]);
+    }
+
+    fn start_steps(&mut self, steps: Vec<Step>) {
         self.stop();
         self.run_ctx = None;
-        self.out.push((2, format!("> {} {}\n", prog, args.join(" "))));
+        self.chain = steps.into();
+        if let Some(first) = self.chain.pop_front() {
+            self.spawn_step(first);
+        }
+    }
 
+    fn spawn_step(&mut self, step: Step) {
+        let Step { prog, args, cwd, hint } = step;
+        self.out.push((2, format!("> {} {}\n", prog, args.join(" "))));
         let spawn = |p: &str| {
-            let mut cmd = Command::new(p);
-            cmd.args(&args)
-                .current_dir(&cwd)
+            let mut cmd = config::command(p, &args);
+            cmd.current_dir(&cwd)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -965,12 +1075,10 @@ impl App {
         let mut child = match res {
             Ok(c) => c,
             Err(e) => {
-                let hint = if prog.contains("java") {
-                    "Install a JDK (11+) and/or set the Java path in Settings."
-                } else {
-                    "Install Python and/or set the interpreter path in Settings."
-                };
+                let hint = if hint.is_empty() { "Check that the tool is installed and on your PATH.".to_string() } else { hint };
                 self.out.push((1, format!("Could not start `{prog}`: {e}\n{hint}\n")));
+                self.chain.clear();
+                self.running = false;
                 return;
             }
         };
@@ -1035,6 +1143,7 @@ impl App {
     }
 
     fn stop(&mut self) {
+        self.chain.clear();
         if let Some(c) = &self.child {
             let _ = c.lock().unwrap().kill();
         }
@@ -1067,6 +1176,18 @@ impl App {
                 Msg::Out(s) => self.push_out(0, s),
                 Msg::Err(s) => self.push_out(1, s),
                 Msg::Exit(code) => {
+                    if code == Some(0) && !self.chain.is_empty() {
+                        self.child = None;
+                        self.stdin = None;
+                        self.rx = None;
+                        self.running = false;
+                        self.push_out(2, "[build ok]\n\n".into());
+                        if let Some(next) = self.chain.pop_front() {
+                            self.spawn_step(next);
+                        }
+                        break;
+                    }
+                    self.chain.clear();
                     let txt = match code {
                         Some(c) => format!("\n[Process finished with exit code {c}]\n"),
                         None => "\n[Process terminated]\n".to_string(),
@@ -1487,6 +1608,28 @@ impl App {
             }));
             let _ = r;
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let cur = self.docs.get(self.active).map(|d| d.lang);
+                if let Some(cur) = cur {
+                    let mut pick: Option<Lang> = None;
+                    ui.menu_button(RichText::new(cur.name()).strong(), |ui| {
+                        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                            for l in ALL.iter().copied().chain(std::iter::once(Lang::Plain)) {
+                                if ui.selectable_label(l == cur, l.name()).clicked() {
+                                    pick = Some(l);
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                    });
+                    if let Some(l) = pick {
+                        if let Some(d) = self.docs.get_mut(self.active) {
+                            d.lang = l;
+                            d.rev += 1;
+                            d.diags.clear();
+                            d.rt_diags.clear();
+                        }
+                    }
+                }
                 ui.label(
                     RichText::new(format!("Ln {}, Col {}", self.cursor_pos.0, self.cursor_pos.1))
                         .color(Color32::GRAY),
@@ -1639,6 +1782,12 @@ impl eframe::App for App {
         storage.set_string("font_size", self.font_size.to_string());
         storage.set_string("theme", self.theme.id.clone());
         storage.set_string("registry", self.registry_src.clone());
+        for l in ALL {
+            let id = l.spec().id;
+            let (c, r) = self.cmds.get(id).cloned().unwrap_or_default();
+            storage.set_string(&format!("cmdc.{id}"), c);
+            storage.set_string(&format!("cmdr.{id}"), r);
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -1693,12 +1842,16 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("menu").show(ctx, |ui| {
             egui::menu::bar(ui, |ui| {
                 ui.menu_button("File", |ui| {
+                    ui.menu_button("New file", |ui| {
+                        for l in ALL {
+                            if ui.button(l.name()).clicked() {
+                                acts.push(Act::New(l));
+                                ui.close_menu();
+                            }
+                        }
+                    });
                     if ui.button("New Python file     Ctrl+N").clicked() {
                         acts.push(Act::New(Lang::Python));
-                        ui.close_menu();
-                    }
-                    if ui.button("New Java file").clicked() {
-                        acts.push(Act::New(Lang::Java));
                         ui.close_menu();
                     }
                     ui.separator();
@@ -1947,6 +2100,29 @@ impl eframe::App for App {
                 ui.add(egui::TextEdit::singleline(&mut self.java_path).desired_width(420.0));
                 ui.add_space(6.0);
                 ui.add(egui::Slider::new(&mut self.font_size, 10.0..=32.0).text("Editor font size"));
+                ui.add_space(8.0);
+                ui.strong("Run commands per language (empty = default)");
+                ui.label(
+                    RichText::new("Placeholders: {file} {path} {name} {dir} {out} {exe} {python} {java}")
+                        .small()
+                        .color(Color32::GRAY),
+                );
+                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                    for l in ALL {
+                        if let Run::Cmd { compile, run } = l.spec().run {
+                            ui.collapsing(l.name(), |ui| {
+                                let e = self.cmds.entry(l.spec().id.to_string()).or_default();
+                                if !compile.is_empty() {
+                                    ui.label("build:");
+                                    ui.add(egui::TextEdit::singleline(&mut e.0).hint_text(compile).desired_width(420.0));
+                                }
+                                ui.label("run:");
+                                ui.add(egui::TextEdit::singleline(&mut e.1).hint_text(run).desired_width(420.0));
+                                ui.label(RichText::new(l.spec().install).small().color(Color32::GRAY));
+                            });
+                        }
+                    }
+                });
             });
             self.show_settings = open;
         }

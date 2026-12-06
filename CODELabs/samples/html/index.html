@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>CODELabs HTML test</title>
+  <style>
+    body { font-family: sans-serif; margin: 2rem; }
+    button { padding: .5rem 1rem; }
+  </style>
+</head>
+<body>
+  <h1>Hello, HTML!</h1>
+  <p>Press <b>F5</b> in CODELabs to open this page in your browser.</p>
+  <button id="btn">Click me</button>
+  <p id="out"></p>
+  <script>
+    let n = 0;
+    document.getElementById("btn").addEventListener("click", () => {
+      n++;
+      document.getElementById("out").textContent = "Clicked " + n + " times";
+    });
+  </script>
+</body>
+</html>

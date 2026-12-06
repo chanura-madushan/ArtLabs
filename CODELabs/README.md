@@ -1,52 +1,68 @@
-# CODELabs v0.2 - lightweight Python & Java code editor (Rust)
+# CODELabs
 
-One small executable (~4-6 MB), no installer. Keep the `registry` folder next to `windows/` or `linux/`.
+A small, fast code editor written in Rust with [egui](https://github.com/emilk/egui). One native executable,
+no installer, no runtime. **v0.3 supports 18 languages**: syntax colours, one-key run (F5), live error marks
+and a new-file template for each.
 
-## Run
-- Windows: `windows/CODELabs.exe`      - Linux: `chmod +x linux/codelabs && ./linux/codelabs`
+| Language | Run (F5) uses | Error marks come from | Needs installed |
+|---|---|---|---|
+| Python | `python -u file` (auto-detects `.venv`) | Python's compiler | Python 3 |
+| JavaScript | `node file.js` | `node --check` | Node.js |
+| TypeScript | `node file.ts` (type stripping) | Node's TS parser | Node.js 22.18+ |
+| SQL | SQLite via Python (in-memory DB, result tables) | SQLite | Python 3 |
+| Java | `java File.java` | `javac` | JDK 11+ |
+| HTML | opens in your browser | built-in tag matcher | a browser |
+| C | `gcc` then run | `gcc -fsyntax-only` | gcc |
+| C++ | `g++ -std=c++17` then run | `g++ -fsyntax-only` | g++ |
+| C# | `dotnet run file.cs` | brackets/strings only | .NET SDK 10+ |
+| PHP | `php file.php` | `php -l` | PHP |
+| Swift | `swift file.swift` | `swiftc -parse` | Swift |
+| Kotlin | `kotlinc` then `java -jar` | brackets/strings only | kotlinc + JDK |
+| Go | `go run file.go` | `gofmt -e` | Go |
+| Rust | `rustc` then run (`cargo run` inside a Cargo project's `src/`) | `rustc --emit=metadata` | Rust |
+| Scala | `scala run file.scala` | brackets/strings only | Scala 3 / Scala CLI |
+| Dart | `dart run file.dart` | brackets/strings only | Dart SDK |
+| R | `Rscript file.R` | R's parser | R |
+| Ruby | `ruby file.rb` | `ruby -c` | Ruby |
 
-## New in v0.2
-1. **Undo/Redo** (Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z) with its own history, grouped by typing bursts.
-2. **Hot exit**: open tabs, unsaved edits and the opened folder are restored after a restart or crash
-   (auto-saved every 2 s to your config folder; your real files are only written when you press Save).
-3. **Faster on big files**: highlighting is cached. Files > 150 KB lose colours/error checks; files > 300 KB open
-   in a light read-only viewer (egui's text box re-lays-out the whole file on every key, so editing huge files would be slow).
-4. **Output in its own window**: View -> "Pop out output window" (or the button in the Output panel). Drag it next to
-   the editor. Program input (stdin) works there too. Closing it docks it back.
-5. **Error highlighting**
-   - Python: checked with your own Python's compiler while you type (red underline, red line number, message in PROBLEMS).
-   - Java: checked with `javac` if installed (JDK). Without it, only unbalanced brackets/strings are flagged.
-   - After running, a crash (e.g. ZeroDivisionError, Java exception) is marked on the exact line.
-   - Click an item in the PROBLEMS tab to jump to it.
-6. **Plugins tab** (top menu "Plugins"): preview and switch themes, download more, remove them.
-   14 themes: Dark+, Light+, Monokai, Solarized Dark (built in) + Dracula, Nord, One Dark, Gruvbox Dark,
-   Solarized Light, GitHub Light, Tokyo Night, Catppuccin Mocha, Ayu Dark, Night Owl (in `registry/`).
+CODELabs uses **your own** installed tools, so every library you have installed works. If a tool is missing, the
+editor still colours the code, runs a basic bracket/string check, and tells you what to install.
+Every run command can be changed in *File > Settings > Run commands* (placeholders: `{file} {path} {name} {dir} {out} {exe} {python} {java}`).
 
-## Themes / the registry
-A theme is a small text file (`name=`, `bg=#rrggbb`, `keyword=#...`; see any file in `registry/`).
-"Download themes" reads a registry `index.txt` (one line per theme: `id|Name|Description|file-or-url`).
-By default it uses the `registry/` folder shipped here. To get *online* downloads, put the `registry` folder in a
-GitHub repo and paste the raw URL of `index.txt` into the Plugins tab, e.g.
-`https://raw.githubusercontent.com/<you>/<repo>/main/registry/index.txt`.
-Downloads use the system `curl` (included in Windows 10/11 and most Linux), so no networking code is built in.
-You can also install any single `.theme` from a URL or file path. Themes are colours only - no code is ever run.
-Your installed themes live in `%APPDATA%\CODELabs\themes` (Linux: `~/.config/CODELabs/themes`).
+## Features
+- Tabs, folder explorer, line numbers, auto-indent, Find (Ctrl+F), own undo/redo
+- Run with **F5**, stop with Shift+F5: live output, input (stdin) box, compile-then-run for C / C++ / Rust / Kotlin
+- **Error marks**: red underline + red line number + PROBLEMS tab (click to jump); crashes are marked on the failing line
+- Output can be **popped out** into its own window (View menu)
+- **Hot exit**: tabs and unsaved edits survive a restart or crash
+- **Plugins tab**: switch / download colour themes (14 included; themes are plain data files, no code is run)
+- Language picker in the status bar (bottom right) for any file; *File > New file* lists all languages
+- Stays light: highlighting is cached; files > 150 KB lose colours, files > 300 KB open in a read-only viewer
+- Python: pip install / list from the Python menu
 
-## Other features
-Tabs, folder explorer, line numbers, Python + Java colours, auto-indent, Find (Ctrl+F, F3), Run (F5) / Stop (Shift+F5)
-with live output and stdin, pip install / list from the Python menu, venv auto-detection (.venv / venv / env),
-Settings for interpreter paths and font size.
+## Build
+Needs Rust 1.85 or newer ([rustup.rs](https://rustup.rs)).
 
-## Shortcuts
-Ctrl+N new | Ctrl+O open | Ctrl+Shift+O folder | Ctrl+S save | Ctrl+Shift+S save as | Ctrl+W close tab
-Ctrl+F find | F3 / Shift+F3 next/prev | F5 run | Shift+F5 stop | Ctrl+Z / Ctrl+Y undo / redo | Ctrl +/- zoom
+```sh
+cargo run --release
+cargo test        # unit tests + runs the checker over every file in samples/ (skips tools you do not have)
+```
 
-## Build from source
-Install Rust 1.85+ (https://rustup.rs), then in `source/`:  `cargo build --release`
-`source/.github/workflows/build.yml` builds Windows/Linux/macOS binaries automatically on GitHub.
+Linux also needs: `libx11-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev`.
 
-## Honest notes
-- The Windows .exe was cross-compiled on Linux. It links only normal Windows system DLLs, but it has NOT been run
-  on a real Windows machine (the Linux build was run and tested). If it fails, build from source or use the GitHub workflow.
-- Windows SmartScreen may warn because the exe is unsigned.
-- Java: single-file programs only. Error checking needs a JDK (`javac`) on PATH or next to the Java path in Settings.
+## Layout
+| Path | What |
+|---|---|
+| `src/lang.rs` | the language table: keywords, comments, run command, checker, template (add a language here) |
+| `src/highlight.rs` | table-driven tokenizer, HTML mode |
+| `src/diag.rs` | error checking per language, output parsers, runtime-error line detection |
+| `src/main.rs` | app, UI, run pipeline, session, editor |
+| `src/theme.rs`, `src/plugins.rs`, `src/config.rs` | themes, registry, helpers |
+| `registry/` | downloadable themes + `index.txt` |
+| `samples/` | working and broken files for every language, plus a Java benchmark |
+
+## Notes
+- Not verified against real tools (none installed on the development machine): C#, Swift, Kotlin, Scala, Dart.
+  Their run commands follow each tool's documented CLI and can be edited in Settings.
+- C / C++: programs that ask for input need unbuffered output to show the prompt; the new-file templates already do this.
+- Java: single-file programs only. TypeScript runs through Node's type stripping (no enums/namespaces).
